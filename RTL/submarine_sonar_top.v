@@ -5,7 +5,8 @@ module submarine_sonar_top #(
 	parameter CLK_FREQ = 500,
 	parameter MAT_ROW_INV = 0, MAT_COL_INV = 0,
 	parameter SEG_INV = 0, SEL_INV = 1,
-	parameter SW_INV = 1,                  // 1: switches read 0 when ON (difficulty, current, demo)
+	parameter SW_INV = 0,                  // blue switches (difficulty inputs[6], current inputs[7]): 1 = read 0 when ON
+	parameter DEMO_INV = 1,                // red demo switch (inputs[10]): 1 = read 0 when ON
 	parameter TORP_LOW_ACTIVE = 1,         // torpedo button on inputs[9]: 1 = low active (like LA buttons)
 	parameter POR_CYCLES = 8)
 	(input clk, input [13:0] inputs, output [53:0] outputs, output [7:0] led_board);
@@ -19,10 +20,11 @@ module submarine_sonar_top #(
 
 	// Normalize every input to "1 = pressed / ON" before debouncing:
 	// inputs[4], inputs[5] are low-active buttons; inputs[9] (torpedo button) follows TORP_LOW_ACTIVE;
-	// switch polarity (bits 6, 7, 10) follows SW_INV
+	// blue switch polarity (bits 6, 7) follows SW_INV, red demo switch (bit 10) follows DEMO_INV
 	localparam [13:0] IN_INV = 14'h0030 |
 		((TORP_LOW_ACTIVE != 0) ? 14'h0200 : 14'h0000) |
-		((SW_INV != 0) ? 14'h04C0 : 14'h0000);
+		((SW_INV != 0) ? 14'h00C0 : 14'h0000) |
+		((DEMO_INV != 0) ? 14'h0400 : 14'h0000);
 	wire [13:0] raw = inputs ^ IN_INV;
 	wire [13:0] keys, press;
 	genvar k;
@@ -45,13 +47,12 @@ module submarine_sonar_top #(
 	wire [2:0] game_state;
 	wire [6:0] goal_dist;
 	wire [63:0] pixels;
-	wire [1:0] drift_dir;
-	wire drift_seen;
+	wire [1:0] drift_dir, drift_next;
 
 	sonar_game_core core(
 		clk, rst, anim_tick, movement, press[4], press[5], torp_fire,
 		diff_sw, drift_sw, demo_sw, x, y, gx, gy, hp, pings, torps, game_state, warn,
-		sonar_busy, hit, goal_dist, pixels, drift_dir, drift_seen
+		sonar_busy, hit, goal_dist, pixels, drift_dir, drift_next
 	);
 
 	matrix_8x8_driver #(MAT_ROW_INV, MAT_COL_INV) mat(clk, rst, scan_tick, pixels, outputs[7:0], outputs[15:8]);
@@ -92,11 +93,10 @@ module submarine_sonar_top #(
 		dist_ones = ones7[3:0];
 	end
 
-	// Current direction letter for the LCD ('-' until the first shift of this game)
+	// Direction of the NEXT current shift, shown on the LCD before the map moves
 	reg [7:0] cur_char;
 	always @* begin
-		if (!drift_seen) cur_char = "-";
-		else case (drift_dir)
+		case (drift_next)
 			2'd0 : cur_char = "N";
 			2'd1 : cur_char = "S";
 			2'd2 : cur_char = "W";
@@ -128,7 +128,7 @@ module submarine_sonar_top #(
 				line1 = "HULL BREACHED!! ";
 				line2 = "PRESS GO RESTART";
 			end
-			default : if (warn) line2 = "WARN: MINE NEAR!";
+			default : ;   // playing: DIST / CUR stay on line 2 (the yellow LED shows nearby mines)
 		endcase
 	end
 

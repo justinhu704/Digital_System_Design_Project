@@ -1,9 +1,9 @@
-// Derive scan (500 Hz), key-sample (25 Hz) and animation (10 Hz) ticks from the main clock
+// Derive scan (500 Hz), key-sample (100 Hz) and animation (10 Hz) ticks from the main clock
 module sonar_ticks #(parameter CLK_FREQ = 500)(input clk, input rst,
 	output tick_scan, output tick_key, output tick_anim);
 	reg [15:0] cs, ck, ca;
 	localparam SC = (CLK_FREQ / 500 > 0) ? CLK_FREQ / 500 : 1; // 500Hz: every clock
-	localparam KY = (CLK_FREQ / 25 > 0)  ? CLK_FREQ / 25  : 1; // 500Hz: every 20 clocks (40ms)
+	localparam KY = (CLK_FREQ / 100 > 0) ? CLK_FREQ / 100 : 1; // 500Hz: every 5 clocks (10ms)
 	localparam AN = (CLK_FREQ / 10 > 0)  ? CLK_FREQ / 10  : 1; // 500Hz: every 50 clocks (100ms)
 	assign tick_scan = (cs == SC - 1);
 	assign tick_key = (ck == KY - 1);
@@ -22,8 +22,9 @@ module sonar_ticks #(parameter CLK_FREQ = 500)(input clk, input rst,
 	end
 endmodule
 
-// Button debouncer: sampled every 40 ms; level changes only after 3 equal samples
-// (hold a button for about 80-120 ms). pressed pulses for one clock on 0 -> 1.
+// Button debouncer: sampled every 10 ms; level changes only after 3 equal samples
+// (press and release each need about 20-30 ms; the virtual buttons do not bounce,
+// so fast tapping is fine). pressed pulses for one clock on 0 -> 1.
 module btn_debouncer(input clk, input rst, input tick, input raw,
 	output reg level, output reg pressed);
 	reg s1, s2, h1, h2;

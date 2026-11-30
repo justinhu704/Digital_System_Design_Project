@@ -1,7 +1,9 @@
 // Game core. The 64x64 minefield lives in one 64x64-bit block RAM (one word = one map row).
 // Flow: IDLE -> PICK (random start + goal) -> GEN (64 clocks, one row per clock) -> PLAY -> WIN / LOSE.
 // The goal is drawn as a '+' cross; touching any of its 5 cells wins.
-// No mines within (2*GOAL_SAFE+1)^2 of the goal (5x5 by default) or 5x5 of the start. Start restarts from any state except PICK/GEN.
+// No mines within (2*GOAL_SAFE+1)^2 of the goal (5x5 by default) or 5x5 of the start.
+// Start during PLAY or on the WIN / LOSE screen returns to the IDLE title screen;
+// Start on the title screen begins a new game.
 //
 // 'distance' is the number of steps to the nearest cell of the goal cross
 // (Manhattan distance to the cross centre minus 1), so distance 1 means one more step wins.
@@ -14,7 +16,9 @@
 // sonar-like ring sweeps from the view corners in to the submarine, hiding the mines outside it.
 //
 // Current (drift switch): every 5 s the whole minefield is shifted one cell in a random
-// direction (drift_dir: 0 N, 1 S, 2 W, 3 E). The submarine and the goal stay put. Cells that
+// direction (drift_dir: 0 N, 1 S, 2 W, 3 E). The direction of the NEXT shift is drawn in advance
+// (drift_next, picked at Start and again at every shift) so the LCD can announce it before the
+// map moves. The submarine and the goal stay put. Cells that
 // enter from the map edge get fresh random mines; the goal safe zone stays clear. A mine pushed
 // onto the submarine is a hit (HP - 1, mine removed). The shift takes 128 clocks (2 per row).
 //
@@ -39,7 +43,7 @@ module sonar_game_core #(
 	output reg [2:0] state, output reg warning,
 	output sonar_active, output hit_active, output [6:0] distance,
 	output reg [63:0] pixels,
-	output reg [1:0] drift_dir, output reg drift_seen);
+	output reg [1:0] drift_dir, output reg [1:0] drift_next);
 
 	localparam ST_IDLE = 0, ST_GEN = 1, ST_PLAY = 2, ST_WIN = 3, ST_LOSE = 4, ST_PICK = 5;
 	localparam J_IDLE = 0, J_READ = 1, J_WAIT = 2, J_APPLY = 3;
@@ -122,17 +126,14 @@ module sonar_game_core #(
 		((target_x == goal_x) && ((target_y + 6'd1 == goal_y) || (goal_y + 6'd1 == target_y))) ||
 		((target_y == goal_y) && ((target_x + 6'd1 == goal_x) || (goal_x + 6'd1 == target_x)));
 
-	// Safe-zone tests (absolute differences, 7 bits to avoid wrap)
-	function in_zone;
-		input [5:0] ax, ay, cx, cy;
-		input [6:0] r;
-		reg [6:0] dx, dy;
-		begin
-			dx = (ax >= cx) ? ({1'b0, ax} - {1'b0, cx}) : ({1'b0, cx} - {1'b0, ax});
-			dy = (ay >= cy) ? ({1'b0, ay} - {1'b0, cy}) : ({1'b0, cy} - {1'b0, ay});
-			in_zone = (dx <= r) && (dy <= r);
-		end
-	endfunction
+	// Safe-zone tests: |col - cx| <= r and |row - cy| <= r. The column test is split into
+	// two compares against constants plus one shared add per centre (much smaller than
+	// a subtract per column). 7-bit math, so nothing wraps.
+	wire [6:0] start_x_hi = { 1'b0, start_x } + 7'd2;
+	wire [6:0] goal_x_hi  = { 1'b0, goal_x } + GOAL_SAFE;
+	wire gen_in_start_y = ({ 1'b0, gen_row } <= { 1'b0, start_y } + 7'd2) && ({ 1'b0, start_y } <= { 1'b0, gen_row } + 7'd2);
+	wire gen_in_goal_y  = ({ 1'b0, gen_row } <= { 1'b0, goal_y } + GOAL_SAFE) && ({ 1'b0, goal_y } <= { 1'b0, gen_row } + GOAL_SAFE);
+	wire acc_in_goal_y  = ({ 1'b0, access_row } <= { 1'b0, goal_y } + GOAL_SAFE) && ({ 1'b0, goal_y } <= { 1'b0, access_row } + GOAL_SAFE);
 
 	// ---------------------------------------------------------------
 	// GEN: one full 64-cell row per clock.
@@ -140,16 +141,16 @@ module sonar_game_core #(
 	// Offsets {0,7,19,42} have pairwise-distinct differences mod 64, so any two
 	// columns share at most one bit and no regular mine pattern appears.
 	// ---------------------------------------------------------------
-	reg [63:0] rand_row, new_row_mines, goal_row_mask;
+	reg [63:0] rand_row, new_row_mines, goal_row_mask, start_cols, goal_cols;
 	integer c;
 	always @* begin
 		for (c = 0; c < 64; c = c + 1) begin
 			rand_row[c] = rng[c] && rng[(c + 7) % 64] && rng[(c + 19) % 64] && (hard || rng[(c + 42) % 64]);
-			new_row_mines[c] = rand_row[c] &&
-				!in_zone(c[5:0], gen_row, start_x, start_y, 7'd2) &&
-				!in_zone(c[5:0], gen_row, goal_x, goal_y, GOAL_SAFE);
-			goal_row_mask[c] = in_zone(c[5:0], access_row, goal_x, goal_y, GOAL_SAFE);
+			start_cols[c] = (c <= start_x_hi) && ({ 1'b0, start_x } <= c + 2);
+			goal_cols[c]  = (c <= goal_x_hi) && ({ 1'b0, goal_x } <= c + GOAL_SAFE);
 		end
+		new_row_mines = rand_row & ~(gen_in_start_y ? start_cols : 64'd0) & ~(gen_in_goal_y ? goal_cols : 64'd0);
+		goal_row_mask = acc_in_goal_y ? goal_cols : 64'd0;
 	end
 
 	// Current: new contents of map row access_row (ram_q holds its old contents).
@@ -279,7 +280,7 @@ module sonar_game_core #(
 			drift_phase <= 0;
 			drift_carry <= 0;
 			drift_dir <= 0;
-			drift_seen <= 0;
+			drift_next <= 0;
 			win_r <= 0;
 			win_hold <= 0;
 		end
@@ -321,7 +322,32 @@ module sonar_game_core #(
 				else drift_ticks <= 0;
 			end
 
-			if (start && state != ST_GEN && state != ST_PICK) begin
+			if (start && (state == ST_PLAY || state == ST_WIN || state == ST_LOSE)) begin
+				// Back to the title screen with the power-on values shown on the displays
+				state <= ST_IDLE;
+				job <= J_IDLE;
+				hp <= 8;
+				pings <= 9;
+				torpedoes <= NORM_TORPS;
+				sub_x <= 6'd32;
+				sub_y <= 6'd32;
+				view_sub_x <= 6'd32;
+				view_sub_y <= 6'd32;
+				warning <= 0;
+				hit_ticks <= 0;
+				ripple <= 0;
+				reveal_ticks <= 0;
+				torp_flying <= 0;
+				torp_check <= 0;
+				torp_timer <= 0;
+				boom_timer <= 0;
+				drift_busy <= 0;
+				drift_phase <= 0;
+				pending_move <= 0;
+				pending_torp <= 0;
+				pending_drift <= 0;
+			end
+			else if (start && state == ST_IDLE) begin
 				state <= ST_PICK;
 				gen_row <= 0;
 				hard <= difficult;
@@ -344,7 +370,7 @@ module sonar_game_core #(
 				drift_ticks <= 0;
 				drift_busy <= 0;
 				drift_phase <= 0;
-				drift_seen <= 0;
+				drift_next <= rng[33:32];   // direction of the first shift, announced from the start
 				heading <= 0;
 				view_row <= 0;
 				work_frame <= 0;
@@ -494,10 +520,10 @@ module sonar_game_core #(
 							pending_drift <= 0;
 							drift_busy <= 1'b1;
 							drift_phase <= 1'b0;
-							drift_dir <= rng[33:32];
-							drift_seen <= 1'b1;
+							drift_dir <= drift_next;    // shift the way that was announced
+							drift_next <= rng[33:32];   // and draw the direction of the following shift
 							drift_carry <= rand_row;    // row entering from the edge (vertical shifts)
-							access_row <= (rng[33:32] == 2'd0) ? 6'd63 : 6'd0;
+							access_row <= (drift_next == 2'd0) ? 6'd63 : 6'd0;
 						end
 						else begin
 							op <= OP_VIEW;
@@ -582,32 +608,36 @@ module sonar_game_core #(
 		end
 	end
 
-	// One lit pixel at world cell (wx, wy) relative to the submarine at view (3,3); none if off view
-	function [63:0] dot;
-		input [5:0] wx, wy, cx, cy;
-		input integer ox, oy;
-		integer vx, vy;
-		begin
-			vx = wx - cx + 3 + ox;
-			vy = wy - cy + 3 + oy;
-			dot = 64'd0;
-			if (vx >= 0 && vx < 8 && vy >= 0 && vy < 8) dot[vy * 8 + vx] = 1'b1;
-		end
+	// Torpedo and explosion dots, relative to the submarine at view (3,3).
+	// v = world - sub + 4 is the view coordinate plus 1 (8-bit, negatives wrap high);
+	// oh10(v) has bit v set when v is 0..9, so bits [8:1] are view columns 0..7 and the
+	// neighbours one cell left / right are bits [9:2] / [7:0]. Off-view cells light nothing.
+	function [9:0] oh10;
+		input [7:0] v;
+		oh10 = (v < 8'd10) ? (10'd1 << v[3:0]) : 10'd0;
 	endfunction
+	wire [9:0] t_col = oh10({ 2'b0, torp_x } - { 2'b0, sub_x } + 8'd4);
+	wire [9:0] t_row = oh10({ 2'b0, torp_y } - { 2'b0, sub_y } + 8'd4);
+	wire [9:0] b_col = oh10({ 2'b0, boom_x } - { 2'b0, sub_x } + 8'd4);
+	wire [9:0] b_row = oh10({ 2'b0, boom_y } - { 2'b0, sub_y } + 8'd4);
+	wire [7:0] bc_mid = b_col[8:1], bc_side = b_col[9:2] | b_col[7:0];
+	reg [63:0] torp_pix, boom_plus, boom_diag;
+	integer r;
+	always @* begin
+		for (r = 0; r < 8; r = r + 1) begin
+			torp_pix[r * 8 +: 8]  = t_row[r + 1] ? t_col[8:1] : 8'd0;
+			boom_plus[r * 8 +: 8] = (b_row[r + 1] ? (bc_mid | bc_side) : 8'd0) |
+			                        ((b_row[r + 2] | b_row[r]) ? bc_mid : 8'd0);
+			boom_diag[r * 8 +: 8] = (b_row[r + 2] | b_row[r]) ? bc_side : 8'd0;
+		end
+	end
 
 	always @* begin
 		pixels = view_frame;
 		pixels[27] = 1'b1;                      // submarine is always at view (3,3)
-		if (torp_flying)
-			pixels = pixels | dot(torp_x, torp_y, sub_x, sub_y, 0, 0);
-		if (boom_timer > BOOM_CLKS / 2)         // explosion: '+' first, then the four diagonals
-			pixels = pixels | dot(boom_x, boom_y, sub_x, sub_y, 0, 0) |
-			         dot(boom_x, boom_y, sub_x, sub_y, -1, 0) | dot(boom_x, boom_y, sub_x, sub_y, 1, 0) |
-			         dot(boom_x, boom_y, sub_x, sub_y, 0, -1) | dot(boom_x, boom_y, sub_x, sub_y, 0, 1);
-		else if (boom_timer != 0)
-			pixels = pixels |
-			         dot(boom_x, boom_y, sub_x, sub_y, -1, -1) | dot(boom_x, boom_y, sub_x, sub_y, 1, -1) |
-			         dot(boom_x, boom_y, sub_x, sub_y, -1, 1) | dot(boom_x, boom_y, sub_x, sub_y, 1, 1);
+		if (torp_flying) pixels = pixels | torp_pix;
+		if (boom_timer > BOOM_CLKS / 2) pixels = pixels | boom_plus;   // explosion: '+' first, then the diagonals
+		else if (boom_timer != 0) pixels = pixels | boom_diag;
 		if (state == ST_IDLE) pixels = 64'h0000_0018_1800_0000;
 		else if (state == ST_GEN || state == ST_PICK) pixels = 64'h0000_183C_3C18_0000;
 		else if (state == ST_WIN) pixels = view_frame | (64'd1 << 27);   // mines + shrinking ring

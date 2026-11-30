@@ -13,7 +13,7 @@ module tb_sonar;
 	wire [6:0] distance;
 	wire [63:0] pixels;
 	wire [1:0] drift_dir;
-	wire drift_seen;
+	wire [1:0] drift_next;
 	integer errors = 0, i, j, count, g, d, distinct, rows_not4, period16;
 	integer min_d, max_d, sx, sy, quads, total_mines, min_m, max_m;
 	integer t4, t5, t6, t7, tplus, tdiag, tend;
@@ -21,10 +21,10 @@ module tb_sonar;
 	reg [63:0] r;
 	reg [4095:0] goal_seen;
 	reg [63:0] snap [0:63];
-	integer dd, ox, oy, exp_m, bad, hits, ring_ok, mine_ok;
+	integer dd, nd, ox, oy, exp_m, bad, hits, ring_ok, mine_ok;
 	reg [3:0] dirs_seen;
 	sonar_game_core dut(clk, rst, tick, move, sonar, start, torp, hard, drift, demo,
-		x, y, gx, gy, hp, pings, torps, state, warn, busy, hit, distance, pixels, drift_dir, drift_seen);
+		x, y, gx, gy, hp, pings, torps, state, warn, busy, hit, distance, pixels, drift_dir, drift_next);
 
 	task check;
 		input condition;
@@ -52,6 +52,13 @@ module tb_sonar;
 	endtask
 	task newgame;
 		begin
+			if (state == 2 || state == 3 || state == 4) begin   // Start in a game or on win / lose returns to the title first
+				start = 1;
+				cycles(1);
+				start = 0;
+				cycles(2);
+				check(state == 0 && hp == 8 && pings == 9 && x == 32 && y == 32, "GO during / after a game returns to the title screen");
+			end
 			start = 1;
 			cycles(1);
 			start = 0;
@@ -249,7 +256,6 @@ module tb_sonar;
 		dut.goal_y = 40;
 		place(20, 20, 0);
 		dirs_seen = 0;
-		check(!drift_seen, "no current direction before the first shift");
 		for (g = 0; g < 40 && dirs_seen != 4'hF; g = g + 1) begin
 			dut.hp = 8;
 			dut.map_ram.mem[19][20] = 1;
@@ -257,6 +263,7 @@ module tb_sonar;
 			dut.map_ram.mem[20][19] = 1;
 			dut.map_ram.mem[20][21] = 1;
 			for (j = 0; j < 64; j = j + 1) snap[j] = dut.map_ram.mem[j];
+			nd = drift_next;                      // direction announced before the shift
 			dut.pending_drift = 1;
 			i = 0;
 			while (!dut.drift_busy && i < 50) begin
@@ -293,7 +300,7 @@ module tb_sonar;
 			check(bad == 0, "every mine moved one cell in the current direction");
 			check(hits == 1 && hp == 7 && hit, "mine pushed onto the submarine costs one HP");
 			check(x == 20 && y == 20, "submarine itself does not move");
-			check(drift_seen, "current direction reported");
+			check(dd == nd, "map shifts in the announced direction");
 			repeat (10) anim;
 		end
 		$display("INFO: current directions seen N/S/W/E = %b", { dirs_seen[0], dirs_seen[1], dirs_seen[2], dirs_seen[3] });

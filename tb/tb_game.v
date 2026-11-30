@@ -15,8 +15,9 @@ module tb_game;
 	always #(HALF_US) clk = ~clk;
 
 	// Idle input levels: buttons 0..3 high active (0), LA buttons 4/5 and torpedo button 9 low active (1),
-	// switches 6/7/10 read 1 when OFF (SW_INV = 1). Unused 8, 11, 12, 13 held at 0.
-	reg [13:0] inputs = 14'h06F0;
+	// blue switches 6/7 read 0 when OFF (SW_INV = 0), red demo switch 10 reads 1 when OFF (DEMO_INV = 1).
+	// Unused 8, 11, 12, 13 held at 0.
+	reg [13:0] inputs = 14'h0630;
 	wire [53:0] outputs;
 	wire [7:0] hp_led;
 	submarine_sonar_top dut(clk, inputs, outputs, hp_led);
@@ -62,11 +63,11 @@ module tb_game;
 			wait_ms(GAP / MS);
 		end
 	endtask
-	task switch;           // logical ON/OFF; pin is inverted (SW_INV = 1)
+	task switch;           // logical ON/OFF; only the red demo switch (bit 10) is inverted
 		input integer b;
 		input on;
 		begin
-			inputs[b] = ~on;
+			inputs[b] = (b == 10) ? ~on : on;
 			wait_ms(250);
 		end
 	endtask
@@ -200,8 +201,8 @@ module tb_game;
 	endfunction
 	function [7:0] cur_letter;
 		input dummy;
-		cur_letter = !dut.core.drift_seen ? "-" : dut.core.drift_dir == 0 ? "N" :
-		             dut.core.drift_dir == 1 ? "S" : dut.core.drift_dir == 2 ? "W" : "E";
+		cur_letter = dut.core.drift_next == 0 ? "N" : dut.core.drift_next == 1 ? "S" :
+		             dut.core.drift_next == 2 ? "W" : "E";
 	endfunction
 
 	function integer hp_leds_lit;
@@ -307,7 +308,6 @@ module tb_game;
 			check(warn_seen == expect_warn(px, py), "yellow warning LED");
 			check(green_seen == (!expect_warn(px, py) && !dut.core.hit_active), "green safe LED");
 			check_lcd(play_line1(dut.core.hp, dut.core.pings, dut.core.torpedoes),
-				expect_warn(px, py) ? "WARN: MINE NEAR!" :
 				play_line2(absd(px, gx) + absd(py, gy) - 1, dut.drift_sw, cur_letter(0)));
 		end
 	endtask
@@ -410,7 +410,7 @@ module tb_game;
 	// ------------------------------------------------------------------
 	// Scenario
 	// ------------------------------------------------------------------
-	integer drift_bad, hits, hp_before, dd, ox, oy, exp_m, t_shift, t_first, shift_i;   // shift_i: k is shared with the pin decoders
+	integer announced, drift_bad, hits, hp_before, dd, ox, oy, exp_m, t_shift, t_first, shift_i;   // shift_i: k is shared with the pin decoders
 	reg [63:0] snap [0:63];
 	initial begin
 		log = $fopen("game_log.txt", "w");
@@ -456,13 +456,23 @@ module tb_game;
 		show_frame(frame);
 
 		// ---- Debounce: short tap ignored, long hold = one step ----
-		press(1, 40);
-		check(dut.core.sub_y == sy, "40 ms tap is filtered out");
+		press(1, 10);
+		check(dut.core.sub_y == sy, "10 ms glitch is filtered out");
 		press(0, 1000);
 		check(dut.core.sub_y == sy - 1, "1 s hold moves exactly one cell");
 		press(1, 130);
 		check(dut.core.sub_y == sy, "130 ms press registers");
-		note("buttons: 40 ms tap ignored, 130 ms press accepted, 1 s hold = single step");
+		for (i = 0; i < 2; i = i + 1) begin   // fast tapping (stays inside the mine-free start zone)
+			inputs[0] = 1; wait_ms(50); inputs[0] = 0; wait_ms(50);
+		end
+		wait_ms(200);
+		check(dut.core.sub_y == sy - 2, "two fast 50 ms taps move two cells");
+		for (i = 0; i < 2; i = i + 1) begin
+			inputs[1] = 1; wait_ms(50); inputs[1] = 0; wait_ms(50);
+		end
+		wait_ms(200);
+		check(dut.core.sub_y == sy, "back to the start row");
+		note("buttons: 10 ms glitch ignored, fast 50 ms taps register, 1 s hold = single step");
 
 		// ---- Sonar ----
 		press(4, HOLD / MS);
@@ -487,12 +497,13 @@ module tb_game;
 		check(dut.core.map_ram.mem[sy - 2][sx] == 0 && dut.core.torpedoes == 5, "torpedo clears mine ahead, 5 left");
 		wait_ms(300);                             // let the explosion animation finish
 		check_displays(0);
-		note("warning LED/LCD and torpedo button OK");
+		note("warning LED (LCD keeps DIST) and torpedo button OK");
 
 		// ---- Hit ----
 		dut.core.map_ram.mem[sy - 2][sx] = 1;
 		inputs[0] = 1;
 		wait(dut.core.hit_active);
+		wait(dut.core.hit_ticks == 2);           // second full flash lasts a whole 100 ms step
 		grab_matrix(frame);
 		check(frame == 64'hffffffffffffffff, "hit flash on matrix");
 		k = 0;
@@ -531,6 +542,11 @@ module tb_game;
 		note("GAME 1 cleared: LCD MISSION CLEAR, green LED, win screen shows mines then sweeps them away");
 
 		// ================= GAME 2: hard (current tested separately below) =================
+		press(5, HOLD / MS);                      // GO on the win screen: back to the title screen first
+		check(dut.core.state == 0, "GO after a win returns to the title screen");
+		lcd_settle;
+		check_lcd("LV:NORM CUR:OFF ", "PRESS GO TO DIVE");
+		check(hp_led == 8'h00 && disp_x(0) == 32 && disp_y(0) == 32, "title screen shows 8 HP LEDs and X/Y 32");
 		switch(6, 1);
 		press(5, HOLD / MS);
 		wait_ms(200);
@@ -577,12 +593,13 @@ module tb_game;
 		// ---- Current: switch ON, wait for two map shifts without moving ----
 		switch(7, 1);
 		wait_ms(150);
-		check_displays(0);                        // LCD line 2 shows CUR:- before the first shift
+		check_displays(0);                        // LCD line 2 announces the first shift direction
 		for (shift_i = 0; shift_i < 2; shift_i = shift_i + 1) begin
 			px = dut.core.sub_x;
 			py = dut.core.sub_y;
 			hp_before = dut.core.hp;
 			for (j = 0; j < 64; j = j + 1) snap[j] = dut.core.map_ram.mem[j];
+			announced = dut.core.drift_next;
 			wait(dut.core.drift_busy);
 			t_shift = $time / MS;
 			if (shift_i == 1) begin
@@ -608,13 +625,14 @@ module tb_game;
 						if (dut.core.map_ram.mem[j][i] !== exp_m) drift_bad = drift_bad + 1;
 					end
 				end
-			$fdisplay(log, "   current shift %0d: direction %s, %0d mine(s) pushed onto the submarine",
-				shift_i + 1, cur_letter(0), hits);
+			$fdisplay(log, "   current shift %0d: direction %0d (0 N, 1 S, 2 W, 3 E), %0d mine(s) pushed onto the submarine",
+				shift_i + 1, dd, hits);
+			check(dd == announced, "map shifts in the direction the LCD announced");
 			check(drift_bad == 0, "current shifts every mine one cell");
 			check(dut.core.sub_x == px && dut.core.sub_y == py, "submarine stays put in the current");
 			check(dut.core.hp == hp_before - hits, "mine pushed onto the submarine costs one HP");
 			wait_ms(600);                         // let a hit animation finish
-			check_displays(0);                    // LCD line 2 shows the direction, matrix the shifted map
+			check_displays(0);                    // LCD line 2 shows the next direction, matrix the shifted map
 		end
 		switch(7, 0);
 		note("current: map shifts one cell every 5 s, LCD shows the direction");
@@ -629,6 +647,8 @@ module tb_game;
 		switch(7, 0);
 
 		// ================= GAME 3: lose on purpose =================
+		press(5, HOLD / MS);                      // GO on the win screen: title screen first
+		check(dut.core.state == 0, "GO after game 2 returns to the title screen");
 		press(5, HOLD / MS);
 		wait_ms(200);
 		$fdisplay(log, "");
@@ -655,16 +675,28 @@ module tb_game;
 		check(hp_led == 8'hff, "all HP LEDs off");
 		note("defeat: LCD HULL BREACHED, red LED steady, HP LEDs off");
 
-		// ================= GAME 4: restart mid-game =================
+		// ================= GAME 4: GO during play =================
+		press(5, HOLD / MS);                      // GO on the lose screen: title screen first
+		check(dut.core.state == 0, "GO after a defeat returns to the title screen");
+		lcd_settle;
+		check_lcd("LV:NORM CUR:OFF ", "PRESS GO TO DIVE");
+		check(hp_led == 8'h00, "title screen relights all 8 HP LEDs");
+		note("GO after win / defeat: title screen first, next GO starts a game");
 		press(5, HOLD / MS);
 		wait_ms(200);
+		check(dut.core.state == 2, "second GO starts the next game");
 		press(0, HOLD / MS);
+		press(4, HOLD / MS);                      // use a sonar ping so the reset is visible
+		press(5, HOLD / MS);                      // GO during play: back to the title screen
+		check(dut.core.state == 0, "GO during play returns to the title screen");
+		lcd_settle;
+		check_lcd("LV:NORM CUR:OFF ", "PRESS GO TO DIVE");
 		press(5, HOLD / MS);
 		wait_ms(200);
 		check(dut.core.state == 2 && dut.core.hp == 8 && dut.core.pings == 9 && dut.core.torpedoes == 6,
-			"GO during play restarts with full resources");
+			"next GO starts a new game with full resources");
 		check_displays(0);
-		note("restart during play OK");
+		note("GO during play: title screen first, next GO restarts with full resources");
 
 		// ---- Matrix refresh statistics ----
 		grab_matrix(frame);

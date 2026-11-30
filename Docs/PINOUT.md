@@ -29,7 +29,7 @@
 | inputs[2] | Push Button 左 | PIN_224 | High active，X−1 |
 | inputs[3] | Push Button 右 | PIN_223 | High active，X+1 |
 | inputs[4] | Push Button LA 聲納 | PIN_222 | Low active，按下發射 |
-| inputs[5] | Push Button LA 開始 | PIN_219 | Low active，開始／結算重開 |
+| inputs[5] | Push Button LA 開始 | PIN_219 | Low active，待機畫面按＝開新局；遊戲中或勝利／失敗畫面按＝回待機畫面 |
 | inputs[6] | 藍 Switch 難度 | PIN_218 | OFF普通、ON困難；開始時鎖定（決定終點距離與水雷密度） |
 | inputs[7] | 藍 Switch 洋流 | PIN_217 | ON啟用 |
 | inputs[8] | （未使用） | PIN_216 | 空出，可不接 |
@@ -43,7 +43,7 @@ input4、input5、input9 在未按下時應為 1，其餘按鈕未按下時為 0
 
 魚雷已從開關改成按鈕，預設 `TORP_LOW_ACTIVE = 1`，跟聲納、開始一樣是 Low active 的 LA 按鈕（未按下為 1）。若改用 High active 的按鈕元件，把這個參數改成 0。
 
-開關（input6、7、10）預設 `SW_INV = 1`，也就是程式假設開關撥 ON 時腳位讀到 0。上板後在待機畫面撥難度、洋流開關，LCD 第一行應依序顯示 `LV:HARD`、`CUR:ON`；若顯示相反，把頂層參數 `SW_INV` 改成 0。
+藍色開關（input6 難度、input7 洋流）預設 `SW_INV = 0`，也就是撥 ON 時腳位讀到 1（2026-11-30 上板確認）。紅色 Demo 開關（input10）預設 `DEMO_INV = 1`，撥 ON 時腳位讀到 0。上板後在待機畫面撥難度、洋流開關，LCD 第一行應依序顯示 `LV:HARD`、`CUR:ON`；若顯示相反，改 `SW_INV`。
 
 終點位置已改為每局隨機，不再使用旋鈕選區，所以 input8、input11～13 都空出來了。
 
