@@ -1,0 +1,17 @@
+# Google Drive folder downloads (e.g. Final_Project-20261205T050214Z-1-001.zip) and their extracted copies
+Final_Project-*
+Final_Project/
+
+# Quartus build output
+db/
+incremental_db/
+output_files/
+*.qws
+*.bak
+
+# Simulation output
+game_log.txt
+*.vvp
+*.vcd
+transcript
+work/
